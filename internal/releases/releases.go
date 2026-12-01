@@ -55,7 +55,12 @@ func HostArch() Arch {
 	}
 }
 
-// isoName matches only the current (2026 onwards) FyshOS image naming scheme:
+// TestingTag is the rolling release that collects the automated test builds.
+// Every other tag is a versioned release, such as "v0.1-rc1".
+const TestingTag = "testing"
+
+// isoName matches only the current (2026 onwards) naming scheme of the testing
+// builds:
 //
 //	FyshOS-2026-07-15_12.25-amd64.hybrid.iso
 var isoName = regexp.MustCompile(`^FyshOS-(\d{4}-\d{2}-\d{2}_\d{2}\.\d{2})-(amd64|arm64|i386)\.hybrid\.iso$`)
@@ -63,31 +68,43 @@ var isoName = regexp.MustCompile(`^FyshOS-(\d{4}-\d{2}-\d{2}_\d{2}\.\d{2})-(amd6
 // dateLayout matches the timestamp captured by isoName's first group.
 const dateLayout = "2006-01-02_15.04"
 
+// releaseName matches the images attached to a versioned release, which carry
+// the release tag where the testing builds carry a timestamp:
+//
+//	FyshOS-v0.1-rc1-amd64.hybrid.iso
+var releaseName = regexp.MustCompile(`^FyshOS-(.+)-(amd64|arm64|i386)\.hybrid\.iso$`)
+
 // Image is a single downloadable FyshOS ISO.
 type Image struct {
 	Name    string    // asset filename, e.g. FyshOS-2026-07-15_12.25-amd64.hybrid.iso
 	URL     string    // browser download URL
 	Size    int64     // size in bytes
 	Arch    Arch      // architecture the image targets
-	Built   time.Time // build timestamp parsed from the filename
+	Built   time.Time // build time: from the filename for testing builds, else the upload time
 	Release string    // release tag the asset belongs to
+	Testing bool      // a build from the rolling testing release, not a versioned release
 }
 
 // ghRelease and ghAsset mirror the subset of the GitHub releases API we use.
 type ghRelease struct {
 	TagName string    `json:"tag_name"`
+	Draft   bool      `json:"draft"`
 	Assets  []ghAsset `json:"assets"`
 }
 
 type ghAsset struct {
-	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
-	Size int64  `json:"size"`
+	Name    string    `json:"name"`
+	URL     string    `json:"browser_download_url"`
+	Size    int64     `json:"size"`
+	Created time.Time `json:"created_at"`
 }
 
 // parseImage returns the Image described by an asset, or ok=false when the
 // asset is not a supported FyshOS ISO.
 func parseImage(a ghAsset, release string) (Image, bool) {
+	if release != TestingTag {
+		return parseReleaseImage(a, release)
+	}
 	m := isoName.FindStringSubmatch(a.Name)
 	if m == nil {
 		return Image{}, false
@@ -103,6 +120,24 @@ func parseImage(a ghAsset, release string) (Image, bool) {
 		Arch:    Arch(m[2]),
 		Built:   built,
 		Release: release,
+		Testing: true,
+	}, true
+}
+
+// parseReleaseImage handles the assets of a versioned release, which are named
+// after the release tag and so are dated by when they were uploaded.
+func parseReleaseImage(a ghAsset, release string) (Image, bool) {
+	m := releaseName.FindStringSubmatch(a.Name)
+	if m == nil || m[1] != release {
+		return Image{}, false
+	}
+	return Image{
+		Name:    a.Name,
+		URL:     a.URL,
+		Size:    a.Size,
+		Arch:    Arch(m[2]),
+		Built:   a.Created,
+		Release: release,
 	}, true
 }
 
@@ -115,6 +150,9 @@ func parseReleases(data []byte) ([]Image, error) {
 	}
 	var images []Image
 	for _, r := range rels {
+		if r.Draft {
+			continue
+		}
 		for _, a := range r.Assets {
 			if img, ok := parseImage(a, r.TagName); ok {
 				images = append(images, img)
@@ -182,11 +220,12 @@ func FilterArch(images []Image, arch Arch) []Image {
 	return out
 }
 
-// Latest returns the newest image for the given architecture, or ok=false when
-// none is published.
-func Latest(images []Image, arch Arch) (Image, bool) {
+// Latest returns the image to offer for the given architecture, or ok=false
+// when none is published. That is the newest versioned release; with testing
+// set, the newest testing build is offered instead when it is more recent.
+func Latest(images []Image, arch Arch, testing bool) (Image, bool) {
 	for _, img := range images {
-		if img.Arch == arch {
+		if img.Arch == arch && (testing || !img.Testing) {
 			return img, true
 		}
 	}
@@ -195,5 +234,14 @@ func Latest(images []Image, arch Arch) (Image, bool) {
 
 // DisplayName returns a friendly one-line description of an image.
 func (i Image) DisplayName() string {
-	return fmt.Sprintf("%s — %s", i.Built.Format("2 Jan 2006 15:04"), strings.ToUpper(string(i.Arch)))
+	return fmt.Sprintf("%s — %s", i.Version(), strings.ToUpper(string(i.Arch)))
+}
+
+// Version returns a short label for what the image is: the release tag, or the
+// build date of a testing build.
+func (i Image) Version() string {
+	if i.Testing {
+		return "Testing " + i.Built.Format("2 Jan 2006")
+	}
+	return i.Release
 }

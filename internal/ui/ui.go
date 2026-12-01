@@ -31,6 +31,9 @@ const (
 	screenDone
 )
 
+// prefTesting is the preference key remembering the testing builds checkbox.
+const prefTesting = "testing"
+
 // The wizard has four visible steps: arch, image, disk, write.
 const totalSteps = 4
 
@@ -72,6 +75,7 @@ type Wizard struct {
 	arch    releases.Arch
 	images  []releases.Image // all supported images, newest first (once loaded)
 	loading bool             // release list still being fetched
+	testing bool             // offer testing builds as well as releases
 
 	selPath string // local path of the chosen image
 	selName string // its display name
@@ -97,6 +101,7 @@ func NewWizard(app fyne.App, win fyne.Window, icon fyne.Resource) *Wizard {
 		rel:       &releases.Client{},
 		arch:      releases.HostArch(),
 		loading:   true,
+		testing:   app.Preferences().Bool(prefTesting),
 		wantData:  true, // offered pre-ticked when the stick has room
 		dataLabel: disk.DefaultDataLabel,
 	}

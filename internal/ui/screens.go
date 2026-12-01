@@ -89,17 +89,17 @@ func (wz *Wizard) showImage() {
 		rows = append(rows, newOptionRow(theme.DownloadIcon(),
 			"Checking for the latest FyshOS…", "Just a moment", nil))
 	default:
-		if latest, ok := releases.Latest(wz.images, wz.arch); ok {
+		if latest, ok := releases.Latest(wz.images, wz.arch, wz.testing); ok {
 			l := latest
 			if wz.cch != nil && wz.cch.Has(l) {
 				rows = append(rows, newOptionRow(theme.DownloadIcon(), "Use the latest FyshOS",
-					l.Built.Format("2 Jan 2006")+" · already downloaded", func() {
+					l.Version()+" · already downloaded", func() {
 						wz.setImage(wz.cch.PathFor(l), l.Name, l.Size)
 						wz.showImage()
 					}))
 			} else {
 				rows = append(rows, newOptionRow(theme.DownloadIcon(), "Download the latest FyshOS",
-					l.Built.Format("2 Jan 2006")+" · "+disk.FormatSize(l.Size), func() {
+					l.Version()+" · "+disk.FormatSize(l.Size), func() {
 						wz.startDownload(l)
 					}))
 			}
@@ -108,6 +108,13 @@ func (wz *Wizard) showImage() {
 				"No image online for this architecture", "Try another architecture, or open a file", nil))
 		}
 	}
+
+	testing := widget.NewCheck("Include testing builds", func(on bool) {
+		wz.testing = on
+		wz.app.Preferences().SetBool(prefTesting, on)
+		wz.showImage()
+	})
+	testing.Checked = wz.testing
 
 	// Only offer to browse downloads when there is at least one to browse,
 	// otherwise the row leads to an empty, dead-end screen.
@@ -119,6 +126,7 @@ func (wz *Wizard) showImage() {
 	}
 	rows = append(rows, newOptionRow(theme.FileIcon(), "Open an ISO file…",
 		"Use any .iso from your computer", wz.openFile))
+	rows = append(rows, testing)
 
 	footer := footerNav(backButton(wz.showArch),
 		nextButton("Next", wz.selPath != "", wz.showDisk))
