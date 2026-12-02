@@ -46,7 +46,7 @@ func TestWriteScriptEndToEnd(t *testing.T) {
 	// mkdata "0": exercise the data-partition argument contract without asking
 	// the script to partition a plain file standing in for a device.
 	cmd := exec.Command("/bin/sh", "-c", writeScript,
-		"sh", iso, dev, strconv.FormatInt(size, 10), "Data", "0")
+		"sh", iso, dev, strconv.FormatInt(size, 10), "Data", "0", "1")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -85,5 +85,38 @@ func TestWriteScriptEndToEnd(t *testing.T) {
 		if !seen[phase] {
 			t.Errorf("phase %q was never reported", phase)
 		}
+	}
+}
+
+// TestWriteScriptRefusesNonDevice checks the script will not write to a target
+// that is missing or is an ordinary file, rather than creating or filling one.
+func TestWriteScriptRefusesNonDevice(t *testing.T) {
+	dir := t.TempDir()
+	iso := filepath.Join(dir, "test.iso")
+	if err := os.WriteFile(iso, []byte("image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(dir, "stray")
+	if err := os.WriteFile(stray, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+
+	for _, dev := range []string{missing, stray} {
+		cmd := exec.Command("/bin/sh", "-c", writeScript, "sh", iso, dev, "5", "Data", "0")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err == nil {
+			t.Errorf("%s: script succeeded, want a refusal", dev)
+		}
+		if !strings.Contains(stderr.String(), errorMarker) {
+			t.Errorf("%s: no %q line in %q", dev, errorMarker, stderr.String())
+		}
+	}
+	if _, err := os.Stat(missing); err == nil {
+		t.Error("script created the missing device as a file")
+	}
+	if got, _ := os.ReadFile(stray); string(got) != "old" {
+		t.Errorf("script wrote to the stray file: %q", got)
 	}
 }

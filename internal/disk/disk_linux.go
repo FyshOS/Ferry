@@ -73,7 +73,8 @@ func Enumerate() ([]Disk, error) {
 // writeScript runs as root via pkexec. It unmounts any partitions on the
 // target, writes the image, flushes, reads the written bytes back to checksum
 // them, optionally adds an exFAT data partition in the free space, then ejects.
-// Arguments: iso, device, byte-size, data-label, make-data ("1"/"0").
+// Arguments: iso, device, byte-size, data-label, make-data ("1"/"0"), and an
+// optional sixth, "1", which lets the tests stand a plain file in for the device.
 //
 // blockdev --flushbufs drops the device's buffer cache before the read-back.
 // Without it the verify could be served from the pages we just wrote.
@@ -83,11 +84,23 @@ func Enumerate() ([]Disk, error) {
 // whose failure is ignored as this step is optional.
 const writeScript = `
 set -e
-iso="$1"; dev="$2"; size="$3"; label="$4"; mkdata="$5"
+iso="$1"; dev="$2"; size="$3"; label="$4"; mkdata="$5"; anyfile="$6"
+# Refuse anything that is not a block device. If the node has gone (the stick
+# was ejected or pulled) dd would otherwise create an ordinary file of that name
+# in /dev, "write" the image into RAM and verify it happily, and that file then
+# blocks the real node from ever reappearing.
+if [ "$anyfile" != "1" ] && [ ! -b "$dev" ]; then
+	if [ -e "$dev" ]; then
+		echo "FERRY-ERROR $dev is not a disk: a stray file is in its place. Remove it (sudo rm $dev) and reconnect the USB stick" >&2
+	else
+		echo "FERRY-ERROR $dev is no longer connected. Reconnect the USB stick and try again" >&2
+	fi
+	exit 1
+fi
 for p in "$dev"*; do umount "$p" 2>/dev/null || true; done
 echo "FERRY-PHASE writing" >&2
-dd if="$iso" of="$dev" bs=4M oflag=direct status=progress ||
-	dd if="$iso" of="$dev" bs=4M status=progress
+dd if="$iso" of="$dev" bs=4M conv=nocreat oflag=direct status=progress ||
+	dd if="$iso" of="$dev" bs=4M conv=nocreat status=progress
 echo "FERRY-PHASE syncing" >&2
 sync
 blockdev --flushbufs "$dev" 2>/dev/null || true
@@ -165,6 +178,15 @@ func Write(ctx context.Context, isoPath string, d Disk, opts WriteOptions, onPro
 	if d.Size < size {
 		return WriteResult{}, fmt.Errorf("device %s (%s) is too small for the image (%s)",
 			d.Path, FormatSize(d.Size), FormatSize(size))
+	}
+
+	// The target must still be a block device. The privileged script checks
+	// again, but failing here spares the user a pointless password prompt.
+	if fi, err := os.Stat(d.Path); err != nil {
+		return WriteResult{}, fmt.Errorf("device %s is no longer connected; reconnect it and try again", d.Path)
+	} else if fi.Mode()&os.ModeDevice == 0 || fi.Mode()&os.ModeCharDevice != 0 {
+		return WriteResult{}, fmt.Errorf("%s is not a disk: a stray file is in its place. "+
+			"Remove it (sudo rm %s) and reconnect the USB stick", d.Path, d.Path)
 	}
 
 	// Only attempt the data partition when asked and there is genuinely room.
